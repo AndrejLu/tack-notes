@@ -1,6 +1,6 @@
 import { app, nativeTheme } from 'electron'
 import { createTray, destroyTray } from './tray'
-import { windows } from './windows'
+import { displayIdAtCursor, windows } from './windows'
 import { storage } from './storage'
 import { registerIpc, broadcastNotes } from './ipc'
 import { quitApp } from './lifecycle'
@@ -109,6 +109,14 @@ async function bootstrap(): Promise<void> {
     showAllNotes: () => {
       if (!ensureReadyForNotes()) return
       windows.showAllNotes()
+    },
+    hideNotesOnThisScreen: () => {
+      if (!ensureReadyForNotes()) return
+      windows.hideNotesOnDisplay(displayIdAtCursor())
+    },
+    showNotesOnThisScreen: () => {
+      if (!ensureReadyForNotes()) return
+      windows.showNotesOnDisplay(displayIdAtCursor())
     },
     settings: () => {
       if (!ensureReadyForNotes()) return

@@ -84,6 +84,19 @@ function boundsFromWindow(win: BrowserWindow): WindowBounds {
   return { x: b.x, y: b.y, width: b.width, height: b.height }
 }
 
+function boundsOnDisplay(bounds: WindowBounds, displayId: number): boolean {
+  return screen.getDisplayMatching(bounds).id === displayId
+}
+
+/** Display under the cursor — used for tray show/hide on the screen you clicked. */
+export function displayIdAtCursor(): number {
+  return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id
+}
+
+export function hasMultipleDisplays(): boolean {
+  return screen.getAllDisplays().length > 1
+}
+
 export class WindowManager {
   central: BrowserWindow | null = null
   settings: BrowserWindow | null = null
@@ -497,8 +510,16 @@ export class WindowManager {
   }
 
   hideAllNotes(): void {
+    this.hideNotesMatching(() => true)
+  }
+
+  hideNotesOnDisplay(displayId: number): void {
+    this.hideNotesMatching((win) => boundsOnDisplay(boundsFromWindow(win), displayId))
+  }
+
+  private hideNotesMatching(match: (win: BrowserWindow) => boolean): void {
     for (const [noteId, win] of this.notes) {
-      if (win.isDestroyed()) continue
+      if (win.isDestroyed() || !match(win)) continue
       this.captureNoteLayout(noteId, win)
       win.hide()
     }
@@ -506,22 +527,34 @@ export class WindowManager {
   }
 
   showAllNotes(): void {
-    let visibleCount = 0
+    this.showNotesMatching(() => true)
+  }
+
+  showNotesOnDisplay(displayId: number): void {
+    this.showNotesMatching((bounds) => boundsOnDisplay(bounds, displayId))
+  }
+
+  private showNotesMatching(match: (bounds: WindowBounds) => boolean): void {
+    let shown = 0
     for (const win of this.notes.values()) {
       if (win.isDestroyed()) continue
+      if (!match(boundsFromWindow(win))) continue
       if (win.isMinimized()) win.restore()
       win.show()
-      visibleCount++
+      shown++
     }
-    if (visibleCount === 0) {
-      const session = loadSession()
-      const remember = this.remembersLayout()
-      for (const n of session.openNotes) {
-        this.openNote(n.noteId, {
-          bounds: remember ? n.bounds : undefined,
-          alwaysOnTop: n.alwaysOnTop
-        })
-      }
+    if (shown > 0) return
+
+    const openIds = new Set(this.notes.keys())
+    const session = loadSession()
+    const remember = this.remembersLayout()
+    for (const n of session.openNotes) {
+      if (openIds.has(n.noteId)) continue
+      if (!match(n.bounds)) continue
+      this.openNote(n.noteId, {
+        bounds: remember ? n.bounds : undefined,
+        alwaysOnTop: n.alwaysOnTop
+      })
     }
   }
 
