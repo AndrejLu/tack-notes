@@ -11,10 +11,11 @@ import {
   type NoteFrontMatter,
   createEmptyFrontMatter,
   isNoteColor,
+  isSafeNoteId,
   DEFAULT_NOTE_COLOR
 } from './note-model'
 
-const FRONT_MATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/
+const FRONT_MATTER_RE = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/
 
 /** Patterns that cannot safely round-trip through the rich editor. */
 const UNSUPPORTED_PATTERNS: Array<{ re: RegExp; reason: string }> = [
@@ -61,6 +62,53 @@ function normalizeBody(body: string): string {
   return text
 }
 
+/**
+ * `_x_` / `__x__` count as emphasis only between whitespace or simple punctuation, so
+ * identifiers and URLs such as snake_case_name are left alone.
+ */
+function underscoreEmphasis(text: string, strong: [string, string], em: [string, string]): string {
+  return text
+    .replace(
+      /(?<=^|[\s(])__([^_\s](?:[^_]*[^_\s])?)__(?=$|[\s).,;:!?])/g,
+      (_m, inner: string) => strong[0] + inner + strong[1]
+    )
+    .replace(
+      /(?<=^|[\s(])_([^_\s](?:[^_]*[^_\s])?)_(?=$|[\s).,;:!?])/g,
+      (_m, inner: string) => em[0] + inner + em[1]
+    )
+}
+
+/** Fold spellings the editor may rewrite without changing meaning (`*` bullets, `[X]`, `_em_`). */
+function canonicalRichText(md: string): string {
+  return normalizeBody(md)
+    .replace(/^\n+/, '')
+    .split('\n')
+    .map((line) => {
+      const l = line.replace(/^[*+](?=\s)/, '-').replace(/^- \[X\]/, '- [x]')
+      return l.includes('`') ? l : underscoreEmphasis(l, ['**', '**'], ['*', '*'])
+    })
+    .join('\n')
+}
+
+/** True when `after` (what the rich editor would save) keeps everything in `before`. */
+export function isSameRichText(before: string, after: string): boolean {
+  return canonicalRichText(before) === canonicalRichText(after)
+}
+
+/** Decide whether a body may be opened in the rich editor without losing content. */
+export function inspectBody(body: string): { unsupported: boolean; reason?: string } {
+  const text = normalizeBody(body)
+  const known = detectUnsupported(text)
+  if (known.unsupported) return known
+  if (!isSameRichText(text, htmlToMarkdown(markdownToHtml(text)))) {
+    return {
+      unsupported: true,
+      reason: 'This note uses formatting the rich editor cannot preserve; edit it as source.'
+    }
+  }
+  return { unsupported: false }
+}
+
 function detectUnsupported(body: string): { unsupported: boolean; reason?: string } {
   for (const { re, reason } of UNSUPPORTED_PATTERNS) {
     // Links: we allow them to pass into "unsupported" only if we want source mode.
@@ -74,7 +122,7 @@ function detectUnsupported(body: string): { unsupported: boolean; reason?: strin
 }
 
 function coerceFrontMatter(raw: Record<string, unknown>, fallbackId: string): NoteFrontMatter {
-  const id = typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : fallbackId
+  const id = isSafeNoteId(raw.id) ? raw.id : fallbackId
   const color: NoteColor = isNoteColor(raw.color) ? raw.color : DEFAULT_NOTE_COLOR
   const created =
     typeof raw.created_at === 'string' && raw.created_at.length > 0
@@ -118,13 +166,15 @@ function frontMatterToYaml(fm: NoteFrontMatter): string {
   }).trimEnd()
 }
 
-export function parseNoteMarkdown(raw: string, fallbackId?: string): NoteDocument {
+export function parseNoteMarkdown(input: string, fallbackId?: string): NoteDocument {
+  // Editors on Windows may add a BOM, which would otherwise hide the front matter
+  const raw = input.replace(/^\uFEFF/, '')
   const id = fallbackId ?? generateNoteId()
   const match = FRONT_MATTER_RE.exec(raw)
 
   if (!match) {
     const bodyMarkdown = normalizeBody(raw)
-    const { unsupported, reason } = detectUnsupported(bodyMarkdown)
+    const { unsupported, reason } = inspectBody(bodyMarkdown)
     return {
       frontMatter: createEmptyFrontMatter(id),
       bodyMarkdown,
@@ -138,6 +188,14 @@ export function parseNoteMarkdown(raw: string, fallbackId?: string): NoteDocumen
     const yamlResult = parseYaml(match[1])
     if (yamlResult && typeof yamlResult === 'object' && !Array.isArray(yamlResult)) {
       parsed = yamlResult as Record<string, unknown>
+    } else if (yamlResult !== null && yamlResult !== undefined) {
+      // Text between two horizontal rules, not metadata — keep it in the body
+      return {
+        frontMatter: createEmptyFrontMatter(id),
+        bodyMarkdown: normalizeBody(raw),
+        unsupportedMarkup: true,
+        unsupportedReason: 'The header is not valid note metadata; it is kept as source text.'
+      }
     }
   } catch {
     // Invalid YAML — treat entire file as body with fresh metadata
@@ -151,7 +209,7 @@ export function parseNoteMarkdown(raw: string, fallbackId?: string): NoteDocumen
   }
 
   const bodyMarkdown = normalizeBody(match[2] ?? '')
-  const { unsupported, reason } = detectUnsupported(bodyMarkdown)
+  const { unsupported, reason } = inspectBody(bodyMarkdown)
 
   return {
     frontMatter: coerceFrontMatter(parsed, id),
@@ -314,6 +372,7 @@ function listHtmlToMarkdown(inner: string): string {
     let text = content
       .replace(/<label[\s\S]*?<\/label>/gi, '')
       .replace(/<input[^>]*>/gi, '')
+      .replace(/<\/p>\s*<p>/gi, '\n')
       .replace(/<p>([\s\S]*?)<\/p>/gi, '$1')
       .replace(/<ul[\s\S]*?<\/ul>/gi, '') // nested handled simply by stripping for v1
     text = inlineHtmlToMarkdown(text).trim()
@@ -334,7 +393,7 @@ function orderedListHtmlToMarkdown(inner: string): string {
   let m: RegExpExecArray | null
   let i = 1
   while ((m = liRe.exec(inner)) !== null) {
-    let text = m[2].replace(/<p>([\s\S]*?)<\/p>/gi, '$1')
+    let text = m[2].replace(/<\/p>\s*<p>/gi, '\n').replace(/<p>([\s\S]*?)<\/p>/gi, '$1')
     text = inlineHtmlToMarkdown(text).trim()
     items.push(`${i}. ${text}`)
     i++
@@ -363,11 +422,12 @@ function inlineHtmlToMarkdown(html: string): string {
 function decodeEntities(s: string): string {
   return s
     .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
+    // Last, so text such as "&lt;" typed literally is not decoded twice
+    .replace(/&amp;/g, '&')
 }
 
 /**
@@ -387,20 +447,20 @@ export function markdownToHtml(md: string): string {
     const line = lines[i]
 
     // Task / bullet list
-    if (/^\s*[-*+]\s+\[([ xX])\]\s+/.test(line) || /^\s*[-*+]\s+/.test(line)) {
-      const isTaskList = /^\s*[-*+]\s+\[[ xX]\]\s+/.test(line)
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const isTaskList = /^\s*[-*+]\s+\[[ xX]\](?:\s|$)/.test(line)
       const items: string[] = []
       while (i < lines.length) {
         const l = lines[i]
-        const taskMatch = /^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(l)
+        const taskMatch = /^\s*[-*+]\s+\[([ xX])\](?:\s+(.*))?$/.exec(l)
         const bulletMatch = /^\s*[-*+]\s+(.*)$/.exec(l)
         if (isTaskList && taskMatch) {
           const checked = taskMatch[1].toLowerCase() === 'x'
           items.push(
-            `<li data-type="taskItem" data-checked="${checked}"><p>${inlineMarkdownToHtml(taskMatch[2])}</p></li>`
+            `<li data-type="taskItem" data-checked="${checked}"><p>${inlineMarkdownToHtml(taskMatch[2] ?? '')}</p></li>`
           )
           i++
-        } else if (!isTaskList && bulletMatch && !/^\s*[-*+]\s+\[[ xX]\]\s+/.test(l)) {
+        } else if (!isTaskList && bulletMatch && !taskMatch) {
           items.push(`<li><p>${inlineMarkdownToHtml(bulletMatch[1])}</p></li>`)
           i++
         } else if (!isTaskList && taskMatch) {
@@ -455,10 +515,9 @@ function inlineMarkdownToHtml(text: string): string {
 
   // Bold ** ** or __ __
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-  s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>')
   // Italic * * or _ _
   s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>')
-  s = s.replace(/(^|[^_])_([^_]+)_(?!_)/g, '$1<em>$2</em>')
+  s = underscoreEmphasis(s, ['<strong>', '</strong>'], ['<em>', '</em>'])
   // Strikethrough
   s = s.replace(/~~([^~]+)~~/g, '<s>$1</s>')
   // Newlines in paragraph
@@ -477,11 +536,12 @@ export function mergeFrontMatter(
 ): { merged: NoteFrontMatter; conflicts: string[] } {
   const conflicts: string[] = []
   const merged: NoteFrontMatter = { ...base }
+  const fields: Record<string, unknown> = merged
 
   const keys = new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(disk)])
   for (const key of keys) {
     if (key === 'id' || key === 'schema_version' || key === 'created_at') {
-      merged[key] = base[key] ?? local[key] ?? disk[key]
+      fields[key] = base[key] ?? local[key] ?? disk[key]
       continue
     }
     if (key === 'updated_at') {
@@ -506,6 +566,7 @@ export function mergeFrontMatter(
     } else {
       merged[key] = b
     }
+    if (merged[key] === undefined) delete fields[key]
   }
 
   const localTime = Date.parse(String(local.updated_at ?? '')) || 0

@@ -143,7 +143,8 @@ async function bootstrap(): Promise<void> {
   }
 
   try {
-    await storage.setFolder(settings.storageFolder)
+    // Do not create a missing folder: the drive or sync client may just not be ready yet
+    await storage.setFolder(settings.storageFolder, { create: false })
   } catch {
     windows.showCentral()
     return

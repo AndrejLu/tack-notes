@@ -28,7 +28,8 @@ const api: IpcApi = {
   searchNotes: (query) => invoke(IPC_CHANNELS.invoke.searchNotes, query),
 
   getNote: (noteId) => invoke(IPC_CHANNELS.invoke.getNote, noteId),
-  updateNoteBody: (noteId, body) => invoke(IPC_CHANNELS.invoke.updateNoteBody, noteId, body),
+  updateNoteBody: (noteId, body, context) =>
+    invoke(IPC_CHANNELS.invoke.updateNoteBody, noteId, body, context),
   setNoteColor: (noteId, color) => invoke(IPC_CHANNELS.invoke.setNoteColor, noteId, color),
   setAlwaysOnTop: (noteId, value) => invoke(IPC_CHANNELS.invoke.setAlwaysOnTop, noteId, value),
   closeNoteWindow: (noteId) => invoke(IPC_CHANNELS.invoke.closeNoteWindow, noteId),

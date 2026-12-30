@@ -99,6 +99,10 @@ Cloud folders do not guarantee conflict-free editing. Tack Notes:
 
 “Saved” means the file was written on this PC — not that the cloud finished uploading.
 
+If a save fails, the note shows **Unsaved — Retry** and Tack Notes keeps trying. Edits that never reached the file are kept under `%APPDATA%\tack-notes\recovery\` and restored the next time you open that folder.
+
+Notes with formatting the rich editor cannot keep exactly (links, code blocks, tables, nested lists, …) open as Markdown source instead.
+
 ## Development
 
 **Requirements:** Windows 10/11 (x64), Node.js 20+, npm

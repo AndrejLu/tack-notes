@@ -3,10 +3,12 @@ import {
   getDefaultStorageFolder,
   loadSettings,
   patchSettings,
-  resolveTheme
+  resolveTheme,
+  sanitizeSettingsPatch
 } from './app-paths'
-import { storage } from './storage'
-import { windows } from './windows'
+import path from 'path'
+import { storage, type SaveResult } from './storage'
+import { isTrustedPage, windows } from './windows'
 import { applyTrayVisibility } from './tray'
 import { quitApp } from './lifecycle'
 import { IPC_CHANNELS, type SaveStatus } from '@shared/ipc'
@@ -17,17 +19,34 @@ import {
   type NoteColor,
   type ThemePreference
 } from '@shared/note-model'
-import type { NoteEditorPayload } from '@shared/ipc'
+import type { BodyEditContext, NoteEditorPayload } from '@shared/ipc'
 
 const autosaveTimers = new Map<string, NodeJS.Timeout>()
 /** Wait after typing stops before writing to disk (avoids Nextcloud lock churn). */
 const AUTOSAVE_MS = 2000
+/** After a failed save, keep trying with growing pauses. */
+const RETRY_MIN_MS = 10_000
+const RETRY_MAX_MS = 60_000
+/** Notes whose last save failed: message to show and pause before the next attempt. */
+const saveFailures = new Map<string, { error: string; retryMs: number }>()
+
+/** Register a handler that only answers the app's own pages. */
+function handle(channel: string, listener: Parameters<typeof ipcMain.handle>[1]): void {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!event.senderFrame || !isTrustedPage(event.senderFrame.url)) {
+      throw new Error('Request rejected')
+    }
+    return listener(event, ...args)
+  })
+}
 
 function editorPayload(noteId: string): NoteEditorPayload | null {
   const live = storage.getLive(noteId)
   if (!live) return null
+  const failure = live.dirty ? saveFailures.get(noteId) : undefined
   let status: SaveStatus = 'saved'
   if (live.conflict) status = 'conflict'
+  else if (failure) status = 'error'
   else if (live.dirty) status = 'unsaved'
   return {
     id: live.id,
@@ -39,7 +58,9 @@ function editorPayload(noteId: string): NoteEditorPayload | null {
     unsupportedReason: live.unsupportedReason,
     alwaysOnTop: windows.isAlwaysOnTop(noteId),
     saveStatus: status,
-    conflict: live.conflict
+    saveError: failure?.error,
+    conflict: live.conflict,
+    revision: live.revision
   }
 }
 
@@ -52,57 +73,81 @@ function emitSaveStatus(noteId: string, status: SaveStatus, error?: string): voi
   const payload = editorPayload(noteId)
   if (payload) {
     windows.setNoteWindowTitle(noteId, payload.title)
-    windows.sendToNote(noteId, IPC_CHANNELS.events.noteUpdated, payload)
+    windows.sendToNote(noteId, IPC_CHANNELS.events.noteUpdated, { ...payload, saveStatus: status })
   }
 }
 
-function scheduleAutosave(noteId: string): void {
-  const prev = autosaveTimers.get(noteId)
-  if (prev) clearTimeout(prev)
+function cancelAutosave(noteId: string): void {
+  const timer = autosaveTimers.get(noteId)
+  if (timer) clearTimeout(timer)
+  autosaveTimers.delete(noteId)
+}
+
+function scheduleAutosave(noteId: string, delay = AUTOSAVE_MS): void {
+  cancelAutosave(noteId)
   autosaveTimers.set(
     noteId,
     setTimeout(() => {
       autosaveTimers.delete(noteId)
-      void (async () => {
-        emitSaveStatus(noteId, 'saving')
-        const result = await storage.saveNote(noteId)
-        if (result.conflict) {
-          emitSaveStatus(noteId, 'conflict')
-        } else if (!result.ok) {
-          emitSaveStatus(noteId, 'error', result.error)
-        } else {
-          emitSaveStatus(noteId, 'saved')
-          broadcastNotes()
-        }
-      })()
-    }, AUTOSAVE_MS)
+      void saveAndReport(noteId)
+    }, delay)
   )
+}
+
+/** Save, tell the windows what really happened, and retry later if edits are still unsaved. */
+async function saveAndReport(noteId: string): Promise<{ status: SaveStatus; error?: string }> {
+  if (!storage.getLive(noteId)) {
+    // Deleted here or removed externally with nothing left to save
+    saveFailures.delete(noteId)
+    return { status: 'saved' }
+  }
+  emitSaveStatus(noteId, 'saving')
+  let result: SaveResult
+  try {
+    result = await storage.saveNote(noteId)
+  } catch (err) {
+    result = { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+
+  let status: SaveStatus = 'saved'
+  let error: string | undefined
+  if (result.ok || result.conflict) {
+    saveFailures.delete(noteId)
+    if (result.conflict) {
+      status = 'conflict'
+    } else if (storage.getLive(noteId)?.dirty) {
+      // Typed while the file was being written
+      status = 'unsaved'
+      if (!autosaveTimers.has(noteId)) scheduleAutosave(noteId)
+    }
+  } else {
+    status = 'error'
+    error = result.error ?? 'The note could not be saved.'
+    const previous = saveFailures.get(noteId)?.retryMs
+    const retryMs = previous ? Math.min(previous * 2, RETRY_MAX_MS) : RETRY_MIN_MS
+    saveFailures.set(noteId, { error, retryMs })
+    if (!autosaveTimers.has(noteId)) scheduleAutosave(noteId, retryMs)
+  }
+  emitSaveStatus(noteId, status, error)
+  if (status === 'saved') broadcastNotes()
+  return { status, error }
+}
+
+function requireFolder(folder: unknown): string {
+  if (typeof folder !== 'string' || !folder.trim() || !path.isAbsolute(folder)) {
+    throw new Error('Invalid folder')
+  }
+  return folder
 }
 
 export function registerIpc(): void {
   const ch = IPC_CHANNELS.invoke
 
-  ipcMain.handle(ch.getSettings, () => loadSettings())
-  ipcMain.handle(ch.getAppVersion, () => app.getVersion())
-  ipcMain.handle(ch.updateSettings, (_e, patch: Partial<ReturnType<typeof loadSettings>>) => {
+  handle(ch.getSettings, () => loadSettings())
+  handle(ch.getAppVersion, () => app.getVersion())
+  handle(ch.updateSettings, (_e, patch: Partial<ReturnType<typeof loadSettings>>) => {
     const prev = loadSettings()
-    const sanitized: Partial<ReturnType<typeof loadSettings>> = { ...patch }
-    if (patch && 'noteFontSize' in patch) {
-      if (!isNoteFontSize(patch.noteFontSize)) {
-        delete sanitized.noteFontSize
-      }
-    }
-    if (patch && 'showNoteTitleInTitlebar' in patch && typeof patch.showNoteTitleInTitlebar !== 'boolean') {
-      delete sanitized.showNoteTitleInTitlebar
-    }
-    if (
-      patch &&
-      'scrollNoteToBottomOnOpen' in patch &&
-      typeof patch.scrollNoteToBottomOnOpen !== 'boolean'
-    ) {
-      delete sanitized.scrollNoteToBottomOnOpen
-    }
-    const next = patchSettings(sanitized)
+    const next = patchSettings(sanitizeSettingsPatch(patch))
     if (
       typeof patch?.rememberWindowLayout === 'boolean' &&
       patch.rememberWindowLayout === false &&
@@ -122,8 +167,8 @@ export function registerIpc(): void {
     windows.broadcast(IPC_CHANNELS.events.settingsChanged, next)
     return next
   })
-  ipcMain.handle(ch.getDefaultStorageFolder, () => getDefaultStorageFolder())
-  ipcMain.handle(ch.pickStorageFolder, async () => {
+  handle(ch.getDefaultStorageFolder, () => getDefaultStorageFolder())
+  handle(ch.pickStorageFolder, async () => {
     const win = BrowserWindow.getFocusedWindow()
     const result = await dialog.showOpenDialog(win ?? undefined!, {
       title: 'Choose notes folder',
@@ -133,23 +178,20 @@ export function registerIpc(): void {
     return result.filePaths[0]
   })
 
-  ipcMain.handle(ch.completeSetup, async (_e, storageFolder: string) => {
-    if (typeof storageFolder !== 'string' || !storageFolder.trim()) {
-      throw new Error('Invalid folder')
-    }
-    await storage.setFolder(storageFolder)
+  handle(ch.completeSetup, async (_e, storageFolder: string) => {
+    await storage.setFolder(requireFolder(storageFolder))
     patchSettings({ storageFolder, setupComplete: true })
     windows.closeSetup()
     windows.showCentral()
     broadcastNotes()
   })
 
-  ipcMain.handle(ch.changeStorageFolder, async (_e, folder: string, mode: 'open' | 'migrate') => {
-    if (typeof folder !== 'string' || (mode !== 'open' && mode !== 'migrate')) {
+  handle(ch.changeStorageFolder, async (_e, folder: string, mode: 'open' | 'migrate') => {
+    if (mode !== 'open' && mode !== 'migrate') {
       return { ok: false, error: 'Invalid arguments' }
     }
     try {
-      await storage.flushAll()
+      requireFolder(folder)
       if (mode === 'migrate') {
         await storage.migrateCollection(folder)
       } else {
@@ -167,7 +209,7 @@ export function registerIpc(): void {
     }
   })
 
-  ipcMain.handle(ch.openStorageFolder, async () => {
+  handle(ch.openStorageFolder, async () => {
     const folder = storage.getFolder() ?? loadSettings().storageFolder
     if (!folder) {
       return { ok: false, error: 'Notes folder is not set' }
@@ -177,27 +219,27 @@ export function registerIpc(): void {
     return { ok: true }
   })
 
-  ipcMain.handle(ch.setTheme, (_e, theme: ThemePreference) => {
+  handle(ch.setTheme, (_e, theme: ThemePreference) => {
     if (theme !== 'system' && theme !== 'light' && theme !== 'dark') return
     patchSettings({ theme })
     nativeTheme.themeSource = theme === 'system' ? 'system' : theme
     windows.broadcast(IPC_CHANNELS.events.themeChanged, resolveTheme(theme))
   })
 
-  ipcMain.handle(ch.getThemeResolved, () => resolveTheme(loadSettings().theme))
+  handle(ch.getThemeResolved, () => resolveTheme(loadSettings().theme))
 
-  ipcMain.handle(ch.setLaunchAtLogin, (_e, enabled: boolean) => {
+  handle(ch.setLaunchAtLogin, (_e, enabled: boolean) => {
     if (typeof enabled !== 'boolean') return
     patchSettings({ launchAtLogin: enabled })
     app.setLoginItemSettings({ openAtLogin: enabled, path: process.execPath })
   })
 
-  ipcMain.handle(ch.listNotes, () => storage.listNotes())
-  ipcMain.handle(ch.searchNotes, (_e, query: string) =>
+  handle(ch.listNotes, () => storage.listNotes())
+  handle(ch.searchNotes, (_e, query: string) =>
     storage.searchNotes(typeof query === 'string' ? query : '')
   )
 
-  ipcMain.handle(ch.createNote, async (_e, color?: NoteColor) => {
+  handle(ch.createNote, async (_e, color?: NoteColor) => {
     const c = isNoteColor(color) ? color : undefined
     const note = storage.createNote(c)
     broadcastNotes()
@@ -205,39 +247,53 @@ export function registerIpc(): void {
     return note
   })
 
-  ipcMain.handle(ch.openNote, (_e, noteId: string) => {
+  handle(ch.openNote, (_e, noteId: string) => {
     if (typeof noteId !== 'string') return
     if (!storage.getLive(noteId)) return
     windows.openNote(noteId)
   })
 
-  ipcMain.handle(ch.deleteNote, async (_e, noteId: string) => {
-    if (typeof noteId !== 'string') return
-    windows.closeNoteWindow(noteId)
-    await storage.deleteNote(noteId)
+  handle(ch.deleteNote, async (_e, noteId: string) => {
+    if (typeof noteId !== 'string') return { ok: false, error: 'Invalid id' }
+    const result = await storage.deleteNote(noteId)
+    if (result.ok) {
+      cancelAutosave(noteId)
+      saveFailures.delete(noteId)
+      windows.closeNoteWindow(noteId)
+    }
     broadcastNotes()
+    return result
   })
 
-  ipcMain.handle(ch.getNote, (_e, noteId: string) => {
+  handle(ch.getNote, (_e, noteId: string) => {
     if (typeof noteId !== 'string') return null
     return editorPayload(noteId)
   })
 
-  ipcMain.handle(ch.updateNoteBody, (_e, noteId: string, bodyMarkdown: string) => {
-    if (typeof noteId !== 'string' || typeof bodyMarkdown !== 'string') {
-      return { status: 'error' as const }
+  handle(ch.updateNoteBody, (_e, noteId: string, bodyMarkdown: string, context: BodyEditContext) => {
+    if (
+      typeof noteId !== 'string' ||
+      typeof bodyMarkdown !== 'string' ||
+      !Number.isInteger(context?.baseRevision) ||
+      (context.mode !== 'rich' && context.mode !== 'source')
+    ) {
+      return { status: 'error' as const, error: 'Invalid arguments' }
     }
-    storage.setEditorBody(noteId, bodyMarkdown)
+    const accepted = storage.setEditorBody(noteId, bodyMarkdown, {
+      baseRevision: context.baseRevision,
+      mode: context.mode
+    })
+    if (!accepted.ok) return { status: 'error' as const, error: accepted.error }
     scheduleAutosave(noteId)
-    windows.setNoteWindowTitle(noteId, deriveTitle(bodyMarkdown))
     const live = storage.getLive(noteId)
+    windows.setNoteWindowTitle(noteId, deriveTitle(live?.editorBody ?? bodyMarkdown))
     return {
       status: (live?.conflict ? 'conflict' : 'unsaved') as SaveStatus,
       conflict: live?.conflict ?? undefined
     }
   })
 
-  ipcMain.handle(ch.setNoteColor, async (_e, noteId: string, color: NoteColor) => {
+  handle(ch.setNoteColor, async (_e, noteId: string, color: NoteColor) => {
     if (typeof noteId !== 'string' || !isNoteColor(color)) return
     storage.setColor(noteId, color)
     scheduleAutosave(noteId)
@@ -246,85 +302,73 @@ export function registerIpc(): void {
     broadcastNotes()
   })
 
-  ipcMain.handle(ch.setAlwaysOnTop, (_e, noteId: string, value: boolean) => {
+  handle(ch.setAlwaysOnTop, (_e, noteId: string, value: boolean) => {
     if (typeof noteId !== 'string' || typeof value !== 'boolean') return
     windows.setAlwaysOnTop(noteId, value)
   })
 
-  ipcMain.handle(ch.closeNoteWindow, async (_e, noteId: string) => {
+  handle(ch.closeNoteWindow, (_e, noteId: string) => {
     if (typeof noteId !== 'string') return
-    const t = autosaveTimers.get(noteId)
-    if (t) {
-      clearTimeout(t)
-      autosaveTimers.delete(noteId)
-    }
-    await storage.saveNote(noteId)
-    windows.closeNoteWindow(noteId)
+    // The window's close handler saves first and asks before closing with unsaved edits
+    windows.requestCloseNote(noteId)
   })
 
-  ipcMain.handle(ch.minimizeNoteWindow, (_e, noteId: string) => {
+  handle(ch.minimizeNoteWindow, (_e, noteId: string) => {
     if (typeof noteId !== 'string') return
     windows.minimizeNoteWindow(noteId)
   })
 
-  ipcMain.handle(ch.flushNote, async (_e, noteId: string) => {
+  handle(ch.flushNote, async (_e, noteId: string) => {
     if (typeof noteId !== 'string') return { status: 'error' as const, error: 'Invalid id' }
-    emitSaveStatus(noteId, 'saving')
-    const result = await storage.saveNote(noteId)
-    if (result.conflict) {
-      emitSaveStatus(noteId, 'conflict')
-      return { status: 'conflict' as const }
-    }
-    if (!result.ok) {
-      emitSaveStatus(noteId, 'error', result.error)
-      return { status: 'error' as const, error: result.error }
-    }
-    emitSaveStatus(noteId, 'saved')
-    return { status: 'saved' as const }
+    return saveAndReport(noteId)
   })
 
-  ipcMain.handle(ch.retrySave, async (_e, noteId: string) => {
+  handle(ch.retrySave, async (_e, noteId: string) => {
     if (typeof noteId !== 'string') return { status: 'error' as const, error: 'Invalid id' }
-    const result = await storage.saveNote(noteId)
-    if (result.conflict) return { status: 'conflict' as const }
-    if (!result.ok) return { status: 'error' as const, error: result.error }
-    emitSaveStatus(noteId, 'saved')
-    broadcastNotes()
-    return { status: 'saved' as const }
+    return saveAndReport(noteId)
   })
 
-  ipcMain.handle(ch.resolveConflict, async (_e, noteId: string, resolution: 'keep_local' | 'keep_disk' | 'keep_both') => {
-    if (typeof noteId !== 'string') return
-    if (!['keep_local', 'keep_disk', 'keep_both'].includes(resolution)) return
-    await storage.resolveConflict(noteId, resolution)
+  handle(ch.resolveConflict, async (_e, noteId: string, resolution: 'keep_local' | 'keep_disk' | 'keep_both') => {
+    if (typeof noteId !== 'string' || !['keep_local', 'keep_disk', 'keep_both'].includes(resolution)) {
+      return { ok: false, error: 'Invalid arguments' }
+    }
+    const result = await storage.resolveConflict(noteId, resolution)
     const payload = editorPayload(noteId)
-    if (payload) windows.sendToNote(noteId, IPC_CHANNELS.events.noteUpdated, payload)
+    if (payload) {
+      windows.sendToNote(noteId, IPC_CHANNELS.events.noteUpdated, payload)
+      if (payload.saveStatus === 'unsaved') scheduleAutosave(noteId)
+    } else {
+      // The external deletion was accepted
+      cancelAutosave(noteId)
+      windows.closeNoteWindow(noteId)
+    }
     broadcastNotes()
+    return result
   })
 
-  ipcMain.handle(ch.listTrash, () => storage.listTrash())
-  ipcMain.handle(ch.restoreFromTrash, async (_e, noteId: string) => {
+  handle(ch.listTrash, () => storage.listTrash())
+  handle(ch.restoreFromTrash, async (_e, noteId: string) => {
     if (typeof noteId !== 'string') return { ok: false, error: 'Invalid id' }
     const result = await storage.restoreFromTrash(noteId)
     broadcastNotes()
     return result
   })
-  ipcMain.handle(ch.permanentlyDelete, async (_e, noteId: string) => {
+  handle(ch.permanentlyDelete, async (_e, noteId: string) => {
     if (typeof noteId !== 'string') return
     await storage.permanentlyDelete(noteId)
   })
-  ipcMain.handle(ch.emptyTrash, async () => {
+  handle(ch.emptyTrash, async () => {
     await storage.emptyTrash()
   })
 
-  ipcMain.handle(ch.showCentral, () => windows.showCentral())
-  ipcMain.handle(ch.hideCentral, () => windows.hideCentral())
-  ipcMain.handle(ch.openSettings, () => windows.openSettings())
-  ipcMain.handle(ch.resizeSettingsWindow, (_e, contentHeight: number) => {
+  handle(ch.showCentral, () => windows.showCentral())
+  handle(ch.hideCentral, () => windows.hideCentral())
+  handle(ch.openSettings, () => windows.openSettings())
+  handle(ch.resizeSettingsWindow, (_e, contentHeight: number) => {
     if (typeof contentHeight !== 'number' || !Number.isFinite(contentHeight)) return
     windows.resizeSettingsToContent(contentHeight)
   })
-  ipcMain.handle(ch.quitApp, async () => {
+  handle(ch.quitApp, async () => {
     await quitApp()
   })
 
@@ -335,8 +379,13 @@ export function registerIpc(): void {
       if (payload) {
         windows.setNoteWindowTitle(e.noteId, payload.title)
         windows.sendToNote(e.noteId, IPC_CHANNELS.events.noteUpdated, payload)
+        // Merged or recovered edits still have to reach the file
+        if (payload.saveStatus === 'unsaved' && !autosaveTimers.has(e.noteId)) scheduleAutosave(e.noteId)
       }
       broadcastNotes()
+    }
+    if (e.type === 'storage-restored') {
+      for (const noteId of storage.dirtyNoteIds()) scheduleAutosave(noteId)
     }
     if (e.type === 'conflict') {
       const payload = editorPayload(e.conflict.noteId)

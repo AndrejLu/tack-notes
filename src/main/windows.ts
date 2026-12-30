@@ -1,9 +1,12 @@
 import {
   BrowserWindow,
+  dialog,
   screen,
   type BrowserWindowConstructorOptions
 } from 'electron'
 import path from 'path'
+import { pathToFileURL } from 'url'
+import { isAppPageUrl } from './security'
 import { loadSession, saveSession, loadSettings } from './app-paths'
 import { storage } from './storage'
 import { getIconPath } from './app-icon'
@@ -24,13 +27,28 @@ function pageUrl(name: 'central' | 'note' | 'settings' | 'setup', query?: Record
   if (process.env.ELECTRON_RENDERER_URL) {
     return `${process.env.ELECTRON_RENDERER_URL}/${name}.html${q}`
   }
-  return `file://${path.join(__dirname, `../renderer/${name}.html`)}${q}`
+  return `${pathToFileURL(path.join(rendererDir(), `${name}.html`)).href}${q}`
+}
+
+function rendererDir(): string {
+  return path.join(__dirname, '../renderer')
+}
+
+export function isTrustedPage(url: string): boolean {
+  return isAppPageUrl(url, rendererDir(), process.env.ELECTRON_RENDERER_URL)
 }
 
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 
 function applySecurity(win: BrowserWindow): void {
+  // Windows only ever show the app's own pages
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!isTrustedPage(url)) e.preventDefault()
+  })
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault())
+  win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
   win.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     callback({
       responseHeaders: {
@@ -446,10 +464,19 @@ export class WindowManager {
         this.persistSession()
       }
       void (async () => {
+        let problem: string | undefined
         try {
-          await storage.saveNote(noteId)
-        } catch {
-          /* best effort */
+          const result = await storage.saveNote(noteId)
+          if (!result.ok && storage.getLive(noteId)) {
+            problem = result.conflict?.message ?? result.error ?? 'The note could not be saved.'
+          }
+        } catch (err) {
+          problem = err instanceof Error ? err.message : String(err)
+        }
+        if (win.isDestroyed()) return
+        if (problem && !(await this.confirmCloseUnsaved(win, problem))) {
+          closing = false
+          return
         }
         if (!win.isDestroyed()) win.destroy()
       })()
@@ -468,6 +495,25 @@ export class WindowManager {
     this.rememberLayout({ noteId, bounds, alwaysOnTop })
     this.persistSession()
     return win
+  }
+
+  private async confirmCloseUnsaved(win: BrowserWindow, problem: string): Promise<boolean> {
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning',
+      title: 'Tack Notes',
+      message: 'This note has edits that are not saved to its file.',
+      detail: `${problem}\n\nIf you close it, the edits are kept and shown again when you reopen the note.`,
+      buttons: ['Keep open', 'Close anyway'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+    return response === 1
+  }
+
+  /** Close as if the user closed the window: save first, and ask if saving fails. */
+  requestCloseNote(noteId: string): void {
+    this.getNoteWindow(noteId)?.close()
   }
 
   setAlwaysOnTop(noteId: string, value: boolean): void {
