@@ -5,7 +5,13 @@ import { describe, expect, it } from 'vitest'
 import { sanitizeSettingsPatch } from '../src/main/app-paths'
 import { isAppPageUrl } from '../src/main/security'
 import { createNoteExtensions } from '../src/renderer/note/rich-text'
-import { htmlToMarkdown, inspectBody, markdownToHtml, parseNoteMarkdown } from '../src/shared/markdown'
+import {
+  htmlToMarkdown,
+  inspectBody,
+  isSameRichText,
+  markdownToHtml,
+  parseNoteMarkdown
+} from '../src/shared/markdown'
 import { isSafeNoteId } from '../src/shared/note-model'
 
 const roundTrip = (md: string) => htmlToMarkdown(markdownToHtml(md))
@@ -38,6 +44,12 @@ describe('rich editor safety check', () => {
     for (const md of ['a snake_case_name b\n', 'write &lt; or &amp;lt; here\n', '- [ ]\n- [x] done\n']) {
       expect(roundTrip(md)).toBe(md)
     }
+  })
+
+  it('treats leading blank lines as content the rich editor must keep', () => {
+    expect(roundTrip('\ntext\n')).toBe('\ntext\n')
+    expect(isSameRichText('\ntext\n', 'text\n')).toBe(false)
+    expect(isSameRichText('\n\ntext\n', '\ntext\n')).toBe(false)
   })
 
   it('separates several paragraphs inside one list item', () => {

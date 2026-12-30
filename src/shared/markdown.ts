@@ -81,7 +81,6 @@ function underscoreEmphasis(text: string, strong: [string, string], em: [string,
 /** Fold spellings the editor may rewrite without changing meaning (`*` bullets, `[X]`, `_em_`). */
 function canonicalRichText(md: string): string {
   return normalizeBody(md)
-    .replace(/^\n+/, '')
     .split('\n')
     .map((line) => {
       const l = line.replace(/^[*+](?=\s)/, '-').replace(/^- \[X\]/, '- [x]')
@@ -319,8 +318,9 @@ export function htmlToMarkdown(html: string): string {
     }
   }
 
-  // Drop leading empties from wrapper noise; keep trailing blanks the user typed
-  while (blocks.length > 0 && blocks[0] === '') blocks.shift()
+  // Wrapper <div> noise is ignored as gaps; empty paragraphs at the start are content.
+  // A note that is only empty paragraphs is still an empty note.
+  if (blocks.every((b) => b === '')) return ''
 
   // join('\n') alone turns ['hello',''] into 'hello\n' — append one more \n so a
   // trailing empty block becomes a real blank line before the EOF newline.

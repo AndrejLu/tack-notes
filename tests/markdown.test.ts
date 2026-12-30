@@ -71,6 +71,14 @@ describe('Markdown round-trip', () => {
     expect(back).toBe(md)
   })
 
+  it('preserves leading blank lines at start of note', () => {
+    const md = '\ntext\n'
+    const html = markdownToHtml(md)
+    expect(html).toBe('<p>\u200b</p><p>text</p>')
+    expect(htmlToMarkdown(html)).toBe(md)
+    expect(htmlToMarkdown(markdownToHtml('\n\ntext\n'))).toBe('\n\ntext\n')
+  })
+
   it('preserves trailing blank lines at end of note', () => {
     const md = 'line one\n\n\n'
     const html = markdownToHtml(md)

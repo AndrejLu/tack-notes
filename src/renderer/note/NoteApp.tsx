@@ -161,14 +161,22 @@ export function NoteApp() {
       if (!loadedRef.current) return
       const normalized = normalizeMd(md)
       if (normalized === lastSent.current) return
+      const previous = lastSent.current
       lastSent.current = normalized
       void window.tack
         .updateNoteBody(noteId, normalized, { baseRevision: revisionRef.current, mode })
         .then(
           (r) => {
-            if (r.status === 'error') showError(r.error ?? 'The edit was not accepted')
+            if (r.status === 'error') {
+              // Allow the same text to be sent again after a rejected edit
+              if (lastSent.current === normalized) lastSent.current = previous
+              showError(r.error ?? 'The edit was not accepted')
+            }
           },
-          (e) => showError(e instanceof Error ? e.message : String(e))
+          (e) => {
+            if (lastSent.current === normalized) lastSent.current = previous
+            showError(e instanceof Error ? e.message : String(e))
+          }
         )
     },
     [noteId, showError]
