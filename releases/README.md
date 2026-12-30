@@ -4,6 +4,7 @@ Download prebuilt Windows installers from **[GitHub Releases](https://github.com
 
 | Version | Download |
 | --- | --- |
+| 1.1.15 | [Tack-Notes-Setup-1.1.15.exe](https://github.com/AndrejLu/tack-notes/releases/download/v1.1.15/Tack-Notes-Setup-1.1.15.exe) |
 | 1.1.14 | [Tack-Notes-Setup-1.1.14.exe](https://github.com/AndrejLu/tack-notes/releases/download/v1.1.14/Tack-Notes-Setup-1.1.14.exe) |
 | 1.1.13 | [Tack-Notes-Setup-1.1.13.exe](https://github.com/AndrejLu/tack-notes/releases/download/v1.1.13/Tack-Notes-Setup-1.1.13.exe) |
 | 1.1.12 | [Tack-Notes-Setup-1.1.12.exe](https://github.com/AndrejLu/tack-notes/releases/download/v1.1.12/Tack-Notes-Setup-1.1.12.exe) |

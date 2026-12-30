@@ -20,6 +20,19 @@ export function isNoteColor(value: unknown): value is NoteColor {
   return typeof value === 'string' && (NOTE_COLORS as readonly string[]).includes(value)
 }
 
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i
+
+/**
+ * Note IDs become file names in the collection, trash and recovery folders, and they are read
+ * from files other programs can edit. Accept only values that are a single, portable file name.
+ */
+export function isSafeNoteId(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 128) return false
+  if (/[\\/<>:"|?*\u0000-\u001f\u007f]/.test(value)) return false
+  if (/^[.\s]/.test(value) || /[.\s]$/.test(value)) return false
+  return !WINDOWS_RESERVED_NAME_RE.test(value)
+}
+
 export interface NoteFrontMatter {
   schema_version: number
   id: string

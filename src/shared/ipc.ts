@@ -21,8 +21,21 @@ export interface NoteEditorPayload {
   unsupportedReason?: string
   alwaysOnTop: boolean
   saveStatus: SaveStatus
+  saveError?: string
   conflict: NoteConflict | null
+  /** Changes only when the body was replaced by something other than this window's own edits. */
+  revision: number
 }
+
+export type EditorMode = 'rich' | 'source'
+
+/** Which body an edit was based on, so a stale window cannot overwrite newer content. */
+export interface BodyEditContext {
+  baseRevision: number
+  mode: EditorMode
+}
+
+export type ActionResult = { ok: boolean; error?: string }
 
 export interface TrashEntry extends NoteSummary {
   deletedAt: string
@@ -46,12 +59,16 @@ export interface IpcApi {
   listNotes(): Promise<NoteSummary[]>
   createNote(color?: NoteColor): Promise<NoteSummary>
   openNote(noteId: string): Promise<void>
-  deleteNote(noteId: string): Promise<void>
+  deleteNote(noteId: string): Promise<ActionResult>
   searchNotes(query: string): Promise<NoteSummary[]>
 
   // Note window
   getNote(noteId: string): Promise<NoteEditorPayload | null>
-  updateNoteBody(noteId: string, bodyMarkdown: string): Promise<{ status: SaveStatus; conflict?: NoteConflict }>
+  updateNoteBody(
+    noteId: string,
+    bodyMarkdown: string,
+    context: BodyEditContext
+  ): Promise<{ status: SaveStatus; conflict?: NoteConflict; error?: string }>
   setNoteColor(noteId: string, color: NoteColor): Promise<void>
   setAlwaysOnTop(noteId: string, value: boolean): Promise<void>
   closeNoteWindow(noteId: string): Promise<void>
@@ -60,7 +77,7 @@ export interface IpcApi {
   resolveConflict(
     noteId: string,
     resolution: 'keep_local' | 'keep_disk' | 'keep_both'
-  ): Promise<void>
+  ): Promise<ActionResult>
   retrySave(noteId: string): Promise<{ status: SaveStatus; error?: string }>
 
   // Trash

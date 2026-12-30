@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { createHash } from 'crypto'
 
 const SETTINGS_FILE = 'settings.json'
 const SESSION_FILE = 'session.json'
@@ -39,8 +40,8 @@ export function getDefaultStorageFolder(): string {
   return path.join(electronAppPath('documents'), 'Tack Notes')
 }
 
-import type { AppSettings, SessionState, ThemePreference } from '@shared/note-model'
-import { DEFAULT_NOTE_FONT_SIZE, isNoteFontSize } from '@shared/note-model'
+import type { AppSettings, NoteWindowState, SessionState, ThemePreference } from '@shared/note-model'
+import { DEFAULT_NOTE_FONT_SIZE, isNoteFontSize, isSafeNoteId } from '@shared/note-model'
 
 const defaultSettings = (): AppSettings => ({
   storageFolder: null,
@@ -95,12 +96,49 @@ export function patchSettings(patch: Partial<AppSettings>): AppSettings {
   return next
 }
 
+const BOOLEAN_SETTINGS = [
+  'showNoteTitleInTitlebar',
+  'scrollNoteToBottomOnOpen',
+  'rememberWindowLayout',
+  'hideTaskbarIcon',
+  'hideTrayIcon'
+] as const
+
+/** Keep only preferences a window may change; folder, setup and login have their own calls. */
+export function sanitizeSettingsPatch(patch: unknown): Partial<AppSettings> {
+  const out: Partial<AppSettings> = {}
+  if (!patch || typeof patch !== 'object') return out
+  const input = patch as Record<string, unknown>
+  for (const key of BOOLEAN_SETTINGS) {
+    const value = input[key]
+    if (typeof value === 'boolean') out[key] = value
+  }
+  if (isNoteFontSize(input.noteFontSize)) out.noteFontSize = input.noteFontSize
+  return out
+}
+
+function validBounds(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  const b = value as Record<string, unknown>
+  return ['x', 'y', 'width', 'height'].every((k) => Number.isFinite(b[k]))
+}
+
+function validLayouts(value: unknown): NoteWindowState[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((n) => n && isSafeNoteId(n.noteId) && validBounds(n.bounds))
+}
+
 export function loadSession(): SessionState {
-  return readJson<SessionState>(path.join(getAppDataRoot(), SESSION_FILE), {
+  const loaded = readJson<SessionState>(path.join(getAppDataRoot(), SESSION_FILE), {
     central: null,
     openNotes: [],
     noteLayouts: []
   })
+  return {
+    central: loaded.central && validBounds(loaded.central.bounds) ? loaded.central : null,
+    openNotes: validLayouts(loaded.openNotes),
+    noteLayouts: validLayouts(loaded.noteLayouts)
+  }
 }
 
 export function saveSession(session: SessionState): void {
@@ -118,57 +156,84 @@ export function resolveTheme(pref: ThemePreference): 'light' | 'dark' {
   }
 }
 
-export function writeRecoverySnapshot(
-  noteId: string,
-  kind: 'base' | 'local' | 'disk' | 'pending',
-  content: string
-): string {
-  const dir = path.join(getRecoveryDir(), noteId)
-  ensureDir(dir)
-  const file = path.join(dir, `${kind}-${Date.now()}.md`)
-  fs.writeFileSync(file, content, 'utf8')
-  pruneRecovery(noteId, 12)
-  return file
+type RecoveryKind = 'base' | 'local' | 'disk' | 'pending'
+
+const PENDING_META = 'pending-meta.json'
+/** Snapshots kept per kind, so frequent pending snapshots never evict conflict copies. */
+const RECOVERY_KEEP: Record<RecoveryKind, number> = { base: 4, local: 12, disk: 12, pending: 3 }
+
+function recoveryNoteDir(noteId: string): string {
+  const name = isSafeNoteId(noteId)
+    ? noteId
+    : `id-${createHash('sha256').update(noteId, 'utf8').digest('hex')}`
+  return path.join(getRecoveryDir(), name)
 }
 
-function pruneRecovery(noteId: string, keep: number): void {
-  const dir = path.join(getRecoveryDir(), noteId)
-  if (!fs.existsSync(dir)) return
-  const files = fs
+function newestFirst(dir: string, kind: RecoveryKind): string[] {
+  return fs
     .readdirSync(dir)
-    .filter((f) => f.endsWith('.md'))
+    .filter((f) => f.startsWith(`${kind}-`) && f.endsWith('.md'))
     .map((f) => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs }))
-    .sort((a, b) => b.t - a.t)
-  for (const extra of files.slice(keep)) {
+    .sort((a, b) => b.t - a.t || b.f.localeCompare(a.f))
+    .map((e) => e.f)
+}
+
+export function writeRecoverySnapshot(noteId: string, kind: RecoveryKind, content: string): string {
+  const dir = recoveryNoteDir(noteId)
+  ensureDir(dir)
+  const file = path.join(dir, `${kind}-${Date.now()}.md`)
+  const tmp = `${file}.tmp`
+  fs.writeFileSync(tmp, content, 'utf8')
+  fs.renameSync(tmp, file)
+  for (const extra of newestFirst(dir, kind).slice(RECOVERY_KEEP[kind])) {
     try {
-      fs.unlinkSync(path.join(dir, extra.f))
+      fs.unlinkSync(path.join(dir, extra))
     } catch {
       /* ignore */
     }
   }
+  return file
 }
 
-export function listPendingRecovery(): Array<{ noteId: string; file: string }> {
+/** What a pending edit was based on; needed to merge it safely after a restart. */
+export interface PendingMeta {
+  folder: string
+  baseRaw: string
+}
+
+export function writePendingMeta(noteId: string, meta: PendingMeta): void {
+  writeJson(path.join(recoveryNoteDir(noteId), PENDING_META), meta)
+}
+
+export function readPendingMeta(noteId: string): PendingMeta | null {
+  try {
+    const meta = JSON.parse(fs.readFileSync(path.join(recoveryNoteDir(noteId), PENDING_META), 'utf8'))
+    return typeof meta?.folder === 'string' && typeof meta?.baseRaw === 'string' ? meta : null
+  } catch {
+    return null
+  }
+}
+
+export function listPendingRecovery(): Array<{ noteId: string; file: string; mtimeMs: number }> {
   const root = getRecoveryDir()
   if (!fs.existsSync(root)) return []
-  const out: Array<{ noteId: string; file: string }> = []
+  const out: Array<{ noteId: string; file: string; mtimeMs: number }> = []
   for (const noteId of fs.readdirSync(root)) {
-    const dir = path.join(root, noteId)
-    if (!fs.statSync(dir).isDirectory()) continue
-    const pending = fs
-      .readdirSync(dir)
-      .filter((f) => f.startsWith('pending-'))
-      .map((f) => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs }))
-      .sort((a, b) => b.t - a.t)
-    if (pending[0]) {
-      out.push({ noteId, file: path.join(dir, pending[0].f) })
+    try {
+      const dir = path.join(root, noteId)
+      const [latest] = newestFirst(dir, 'pending')
+      if (!latest) continue
+      const file = path.join(dir, latest)
+      out.push({ noteId, file, mtimeMs: fs.statSync(file).mtimeMs })
+    } catch {
+      /* unreadable entry — leave it in place */
     }
   }
   return out
 }
 
 export function clearPendingRecovery(noteId: string): void {
-  const dir = path.join(getRecoveryDir(), noteId)
+  const dir = recoveryNoteDir(noteId)
   if (!fs.existsSync(dir)) return
   for (const f of fs.readdirSync(dir)) {
     if (f.startsWith('pending-')) {

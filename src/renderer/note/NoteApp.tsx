@@ -1,13 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useEditor, EditorContent } from '@tiptap/react'
-import StarterKit from '@tiptap/starter-kit'
-import Underline from '@tiptap/extension-underline'
-import TaskList from '@tiptap/extension-task-list'
-import TaskItem from '@tiptap/extension-task-item'
-import Placeholder from '@tiptap/extension-placeholder'
 import { DOMParser as PmDOMParser, Fragment, Slice } from '@tiptap/pm/model'
 import type { EditorView } from '@tiptap/pm/view'
-import type { NoteEditorPayload } from '@shared/ipc'
+import type { ActionResult, EditorMode, NoteEditorPayload } from '@shared/ipc'
 import {
   NOTE_COLORS,
   type NoteColor,
@@ -15,7 +10,8 @@ import {
   deriveTitle,
   isNoteFontSize
 } from '@shared/note-model'
-import { htmlToMarkdown, markdownToHtml } from '@shared/markdown'
+import { htmlToMarkdown, inspectBody, markdownToHtml } from '@shared/markdown'
+import { createNoteExtensions, loadMarkdown } from './rich-text'
 import { COLOR_VALUES, applyTheme } from '../theme'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import '../components/confirm.css'
@@ -139,33 +135,59 @@ export function NoteApp() {
   const applyingRemote = useRef(false)
   const lastSent = useRef('')
   const loadedRef = useRef(false)
+  /** Revision of the body on screen; sent with edits so the main process can detect stale ones. */
+  const revisionRef = useRef(0)
   const bodyRef = useRef<HTMLDivElement>(null)
 
+  const showError = useCallback((error: string) => {
+    setPayload((p) => (p ? { ...p, saveStatus: 'error', saveError: error } : p))
+  }, [])
+
+  const reportFailure = useCallback(
+    (action: Promise<ActionResult>) => {
+      void action.then(
+        (r) => {
+          if (!r.ok) showError(r.error ?? 'The action failed')
+        },
+        (e) => showError(e instanceof Error ? e.message : String(e))
+      )
+    },
+    [showError]
+  )
+
   const pushBody = useCallback(
-    (md: string) => {
+    (md: string, mode: EditorMode) => {
+      // Before the note is loaded the editor's content is not the note's content
+      if (!loadedRef.current) return
       const normalized = normalizeMd(md)
       if (normalized === lastSent.current) return
+      const previous = lastSent.current
       lastSent.current = normalized
-      void window.tack.updateNoteBody(noteId, normalized)
+      void window.tack
+        .updateNoteBody(noteId, normalized, { baseRevision: revisionRef.current, mode })
+        .then(
+          (r) => {
+            if (r.status === 'error') {
+              // Allow the same text to be sent again after a rejected edit
+              if (lastSent.current === normalized) lastSent.current = previous
+              showError(r.error ?? 'The edit was not accepted')
+            }
+          },
+          (e) => {
+            if (lastSent.current === normalized) lastSent.current = previous
+            showError(e instanceof Error ? e.message : String(e))
+          }
+        )
     },
-    [noteId]
+    [noteId, showError]
   )
 
   const editor = useEditor({
-    extensions: [
-      StarterKit.configure({
-        heading: false,
-        codeBlock: false,
-        blockquote: false,
-        horizontalRule: false
-      }),
-      Underline,
-      TaskList,
-      TaskItem.configure({ nested: false }),
-      Placeholder.configure({ placeholder: 'Take a note…' })
-    ],
+    extensions: createNoteExtensions(),
     content: '<p></p>',
     autofocus: false,
+    // Enabled once the note is loaded into it
+    editable: false,
     editorProps: {
       attributes: {
         class: 'ProseMirror note-editor',
@@ -177,14 +199,38 @@ export function NoteApp() {
       }
     },
     onUpdate: ({ editor: ed }) => {
-      if (applyingRemote.current) return
+      if (applyingRemote.current || !loadedRef.current || !ed.isEditable) return
       const md = htmlToMarkdown(ed.getHTML())
-      pushBody(md)
       setPayload((p) =>
         p ? { ...p, saveStatus: 'unsaved', bodyMarkdown: md, title: deriveTitle(md) } : p
       )
+      pushBody(md, 'rich')
     }
   })
+
+  /** Show a body received from the main process. Returns false when it needs source mode. */
+  const showBody = useCallback(
+    (md: string, unsupported: boolean): boolean => {
+      if (!editor) return false
+      lastSent.current = normalizeMd(md)
+      let rich = false
+      if (!unsupported) {
+        applyingRemote.current = true
+        try {
+          rich = loadMarkdown(editor, md)
+        } catch {
+          rich = false
+        } finally {
+          applyingRemote.current = false
+        }
+      }
+      editor.setEditable(rich, false)
+      setSourceText(md)
+      setSourceMode(!rich)
+      return rich
+    },
+    [editor]
+  )
 
   // Load note once editor is ready — keep EditorContent mounted (no loading gate)
   useEffect(() => {
@@ -199,22 +245,15 @@ export function NoteApp() {
       document.documentElement.style.setProperty('--note-font-size', `${size}px`)
       const p = await window.tack.getNote(noteId)
       if (cancelled || !p) return
-      loadedRef.current = true
-      lastSent.current = normalizeMd(p.bodyMarkdown)
+      revisionRef.current = p.revision
       setPayload(p)
-      if (p.unsupportedMarkup) {
-        setSourceMode(true)
-        setSourceText(p.bodyMarkdown)
-      } else {
-        applyingRemote.current = true
-        editor.commands.setContent(markdownToHtml(p.bodyMarkdown), false)
-        applyingRemote.current = false
-      }
+      const rich = showBody(p.bodyMarkdown, p.unsupportedMarkup)
+      loadedRef.current = true
       const preferBottom = settings.scrollNoteToBottomOnOpen !== false
       // Focus after the view is painted — empty notes otherwise never receive keystrokes
       requestAnimationFrame(() => {
         if (cancelled) return
-        if (p.unsupportedMarkup) {
+        if (!rich) {
           if (preferBottom && bodyRef.current) {
             bodyRef.current.scrollTop = bodyRef.current.scrollHeight
           }
@@ -232,7 +271,7 @@ export function NoteApp() {
     return () => {
       cancelled = true
     }
-  }, [editor, noteId])
+  }, [editor, noteId, showBody])
 
   useEffect(() => {
     document.documentElement.style.setProperty('--note-font-size', `${noteFontSize}px`)
@@ -260,32 +299,27 @@ export function NoteApp() {
 
   useEffect(() => {
     const offNote = window.tack.onNoteUpdated((p) => {
-      if (p.id !== noteId) return
+      if (p.id !== noteId || !editor || !loadedRef.current) return
+      if (p.revision < revisionRef.current) return
+      if (p.revision === revisionRef.current) {
+        // Same body, possibly older than what was typed since: update everything but the text
+        setPayload((prev) =>
+          prev ? { ...p, bodyMarkdown: prev.bodyMarkdown, title: prev.title } : p
+        )
+        return
+      }
+      revisionRef.current = p.revision
       setPayload(p)
-      if (p.unsupportedMarkup) {
-        setSourceMode(true)
-        setSourceText(p.bodyMarkdown)
-        return
-      }
-      if (sourceMode) {
-        setSourceText(p.bodyMarkdown)
-        return
-      }
-      const incoming = normalizeMd(p.bodyMarkdown)
-      if (editor && incoming !== lastSent.current) {
-        applyingRemote.current = true
-        const { from, to } = editor.state.selection
-        editor.commands.setContent(markdownToHtml(p.bodyMarkdown), false)
-        try {
-          editor.commands.setTextSelection({
-            from: Math.min(from, editor.state.doc.content.size),
-            to: Math.min(to, editor.state.doc.content.size)
-          })
-        } catch {
-          /* ignore */
-        }
-        applyingRemote.current = false
-        lastSent.current = incoming
+      if (!p.unsupportedMarkup && normalizeMd(p.bodyMarkdown) === lastSent.current) return
+      const { from, to } = editor.state.selection
+      if (!showBody(p.bodyMarkdown, p.unsupportedMarkup)) return
+      try {
+        editor.commands.setTextSelection({
+          from: Math.min(from, editor.state.doc.content.size),
+          to: Math.min(to, editor.state.doc.content.size)
+        })
+      } catch {
+        /* ignore */
       }
     })
     const offTheme = window.tack.onThemeChanged((t) => {
@@ -294,14 +328,21 @@ export function NoteApp() {
     })
     const offSave = window.tack.onSaveStatus((s) => {
       if (s.noteId !== noteId) return
-      setPayload((p) => (p ? { ...p, saveStatus: s.status } : p))
+      setPayload((p) => (p ? { ...p, saveStatus: s.status, saveError: s.error } : p))
     })
     return () => {
       offNote()
       offTheme()
       offSave()
     }
-  }, [noteId, editor, sourceMode])
+  }, [noteId, editor, showBody])
+
+  const sourceSupport = useMemo(
+    () => (sourceMode ? inspectBody(sourceText) : null),
+    [sourceMode, sourceText]
+  )
+  const canUseRichText = sourceSupport !== null && !sourceSupport.unsupported
+  const sourceReason = sourceSupport?.reason
 
   const color = payload?.color ?? 'yellow'
   const colors = COLOR_VALUES[color]
@@ -432,7 +473,11 @@ export function NoteApp() {
         </div>
         <span className="spacer" />
         {payload ? (
-          <SaveBadge status={payload.saveStatus} onRetry={() => void window.tack.retrySave(noteId)} />
+          <SaveBadge
+            status={payload.saveStatus}
+            error={payload.saveError}
+            onRetry={() => void window.tack.retrySave(noteId)}
+          />
         ) : (
           <span className="save-badge muted">Loading…</span>
         )}
@@ -465,27 +510,21 @@ export function NoteApp() {
           >
             {payload.alwaysOnTop ? '✓ ' : ''}Always on top
           </button>
-          {(payload.unsupportedMarkup || sourceMode) && (
+          {canUseRichText && (
             <button
               type="button"
               onClick={() => {
-                if (sourceMode && !payload.unsupportedMarkup && editor) {
-                  const md = sourceText
-                  applyingRemote.current = true
-                  editor.commands.setContent(markdownToHtml(md), false)
-                  applyingRemote.current = false
-                  pushBody(md)
+                // Every source edit was already sent; this only changes the view
+                if (!showBody(sourceText, false)) {
+                  showError('This note uses formatting the rich editor cannot preserve.')
                 }
-                setSourceMode((v) => !v)
                 setMenuOpen(false)
               }}
             >
-              {sourceMode ? 'Rich text view' : 'Source view'}
+              Rich text view
             </button>
           )}
-          {payload.unsupportedMarkup && (
-            <p className="menu-hint">{payload.unsupportedReason}</p>
-          )}
+          {sourceReason && <p className="menu-hint">{sourceReason}</p>}
           <button
             type="button"
             className="danger"
@@ -508,7 +547,7 @@ export function NoteApp() {
           onCancel={() => setConfirmDelete(false)}
           onConfirm={() => {
             setConfirmDelete(false)
-            void window.tack.deleteNote(noteId)
+            reportFailure(window.tack.deleteNote(noteId))
           }}
         />
       )}
@@ -517,13 +556,22 @@ export function NoteApp() {
         <div className="conflict-bar">
           <span>{payload.conflict.message}</span>
           <div className="conflict-actions">
-            <button type="button" onClick={() => void window.tack.resolveConflict(noteId, 'keep_local')}>
+            <button
+              type="button"
+              onClick={() => reportFailure(window.tack.resolveConflict(noteId, 'keep_local'))}
+            >
               Keep mine
             </button>
-            <button type="button" onClick={() => void window.tack.resolveConflict(noteId, 'keep_disk')}>
+            <button
+              type="button"
+              onClick={() => reportFailure(window.tack.resolveConflict(noteId, 'keep_disk'))}
+            >
               Keep disk
             </button>
-            <button type="button" onClick={() => void window.tack.resolveConflict(noteId, 'keep_both')}>
+            <button
+              type="button"
+              onClick={() => reportFailure(window.tack.resolveConflict(noteId, 'keep_both'))}
+            >
               Keep both
             </button>
           </div>
@@ -550,10 +598,10 @@ export function NoteApp() {
             onChange={(e) => {
               const md = e.target.value
               setSourceText(md)
-              pushBody(md)
               setPayload((p) =>
                 p ? { ...p, saveStatus: 'unsaved', bodyMarkdown: md, title: deriveTitle(md) } : p
               )
+              pushBody(md, 'source')
             }}
             spellCheck={false}
           />
@@ -567,9 +615,11 @@ export function NoteApp() {
 
 function SaveBadge({
   status,
+  error,
   onRetry
 }: {
   status: NoteEditorPayload['saveStatus']
+  error?: string
   onRetry: () => void
 }) {
   if (status === 'saved' || status === 'idle') {
@@ -579,7 +629,7 @@ function SaveBadge({
   if (status === 'unsaved') return <span className="save-badge">Unsaved</span>
   if (status === 'conflict') return <span className="save-badge warn">Conflict</span>
   return (
-    <button type="button" className="save-badge error" onClick={onRetry}>
+    <button type="button" className="save-badge error" title={error} onClick={onRetry}>
       Unsaved — Retry
     </button>
   )
