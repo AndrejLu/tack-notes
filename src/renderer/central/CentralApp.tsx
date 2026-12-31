@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { NoteSummary } from '@shared/note-model'
+import type { DisplayInfo } from '@shared/displays'
 import { COLOR_VALUES, applyTheme } from '../theme'
 
 export function CentralApp() {
@@ -7,18 +8,23 @@ export function CentralApp() {
   const [filtered, setFiltered] = useState<NoteSummary[]>([])
   const [query, setQuery] = useState('')
   const [theme, setTheme] = useState<'light' | 'dark'>('light')
+  const [displays, setDisplays] = useState<DisplayInfo[]>([])
 
   useEffect(() => {
     void applyTheme().then(setTheme)
     void window.tack.listNotes().then(setNotes)
+    const loadDisplays = () => void window.tack.listDisplays().then(setDisplays)
+    loadDisplays()
     const offNotes = window.tack.onNotesChanged(setNotes)
     const offTheme = window.tack.onThemeChanged((t) => {
       document.documentElement.dataset.theme = t
       setTheme(t)
     })
+    window.addEventListener('focus', loadDisplays)
     return () => {
       offNotes()
       offTheme()
+      window.removeEventListener('focus', loadDisplays)
     }
   }, [])
 
@@ -74,6 +80,31 @@ export function CentralApp() {
           aria-label="Search notes"
         />
       </div>
+
+      {displays.length > 1 && (
+        <div className="screen-controls" aria-label="Show or hide notes by screen">
+          <div className="screen-controls-title">Screens</div>
+          {displays.map((display) => (
+            <div className="screen-row" key={display.id}>
+              <span className="screen-name" title={display.label}>
+                {display.label}
+              </span>
+              <button
+                type="button"
+                onClick={() => void window.tack.hideNotesOnDisplay(display.id)}
+              >
+                Hide
+              </button>
+              <button
+                type="button"
+                onClick={() => void window.tack.showNotesOnDisplay(display.id)}
+              >
+                Show
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="note-list" role="list">
         {filtered.length === 0 ? (

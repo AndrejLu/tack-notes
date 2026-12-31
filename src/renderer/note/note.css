@@ -9,6 +9,7 @@ body,
   flex-direction: column;
   height: 100%;
   color: var(--text);
+  position: relative;
 }
 
 .note-shell.loading {
@@ -291,6 +292,119 @@ body,
   border-radius: 6px;
   padding: 4px 8px;
   font-size: 0.8rem;
+}
+
+.conflict-diff {
+  position: absolute;
+  inset: 28px 0 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  background: var(--bg-elevated, #fffcf7);
+  color: var(--text, #1c1a16);
+  -webkit-app-region: no-drag;
+}
+
+.conflict-diff-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.conflict-diff-header h2 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.conflict-diff-close,
+.conflict-diff-actions button {
+  border: 1px solid var(--border);
+  background: transparent;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 0.8rem;
+}
+
+.conflict-diff-help,
+.conflict-diff-colors {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted, #6b6560);
+}
+
+.conflict-diff-panes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  min-height: 0;
+}
+
+.conflict-diff-panes section {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.conflict-diff-panes h3 {
+  margin: 0;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.conflict-diff-panes pre {
+  margin: 0;
+  max-height: 88px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  font-size: 0.75rem;
+}
+
+.conflict-diff-unified {
+  flex: 1;
+  min-height: 80px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 0.75rem;
+}
+
+.diff-line {
+  display: flex;
+  gap: 8px;
+  padding: 1px 6px;
+}
+
+.diff-line.remove {
+  background: rgba(180, 60, 50, 0.16);
+}
+
+.diff-line.add {
+  background: rgba(40, 130, 70, 0.16);
+}
+
+.diff-mark {
+  flex: 0 0 34px;
+  opacity: 0.7;
+}
+
+.diff-text {
+  white-space: pre-wrap;
+  min-width: 0;
+}
+
+.conflict-diff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .save-badge {

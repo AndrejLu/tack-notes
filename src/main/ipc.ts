@@ -8,7 +8,7 @@ import {
 } from './app-paths'
 import path from 'path'
 import { storage, type SaveResult } from './storage'
-import { isTrustedPage, windows } from './windows'
+import { isTrustedPage, listDisplays, windows } from './windows'
 import { applyTrayVisibility } from './tray'
 import { quitApp } from './lifecycle'
 import { IPC_CHANNELS, type SaveStatus } from '@shared/ipc'
@@ -367,6 +367,15 @@ export function registerIpc(): void {
   handle(ch.resizeSettingsWindow, (_e, contentHeight: number) => {
     if (typeof contentHeight !== 'number' || !Number.isFinite(contentHeight)) return
     windows.resizeSettingsToContent(contentHeight)
+  })
+  handle(ch.listDisplays, () => listDisplays())
+  handle(ch.hideNotesOnDisplay, (_e, displayId: number) => {
+    if (typeof displayId !== 'number' || !Number.isFinite(displayId)) return
+    windows.hideNotesOnDisplay(displayId)
+  })
+  handle(ch.showNotesOnDisplay, (_e, displayId: number) => {
+    if (typeof displayId !== 'number' || !Number.isFinite(displayId)) return
+    windows.showNotesOnDisplay(displayId)
   })
   handle(ch.quitApp, async () => {
     await quitApp()

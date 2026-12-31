@@ -14,6 +14,7 @@ import { htmlToMarkdown, inspectBody, markdownToHtml } from '@shared/markdown'
 import { createNoteExtensions, loadMarkdown } from './rich-text'
 import { COLOR_VALUES, applyTheme } from '../theme'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { ConflictDiff } from './ConflictDiff'
 import '../components/confirm.css'
 
 function getNoteId(): string {
@@ -130,6 +131,7 @@ export function NoteApp() {
   const [showTitleInTitlebar, setShowTitleInTitlebar] = useState(true)
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [showConflictDiff, setShowConflictDiff] = useState(false)
   const [sourceMode, setSourceMode] = useState(false)
   const [sourceText, setSourceText] = useState('')
   const applyingRemote = useRef(false)
@@ -354,16 +356,21 @@ export function NoteApp() {
   }, [bg])
 
   useEffect(() => {
-    if (!menuOpen && !confirmDelete) return
+    if (!menuOpen && !confirmDelete && !showConflictDiff) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMenuOpen(false)
         setConfirmDelete(false)
+        setShowConflictDiff(false)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [menuOpen, confirmDelete])
+  }, [menuOpen, confirmDelete, showConflictDiff])
+
+  useEffect(() => {
+    if (!payload?.conflict) setShowConflictDiff(false)
+  }, [payload?.conflict])
 
   const focusEditor = useCallback(() => {
     editor?.chain().focus('end').run()
@@ -556,6 +563,9 @@ export function NoteApp() {
         <div className="conflict-bar">
           <span>{payload.conflict.message}</span>
           <div className="conflict-actions">
+            <button type="button" onClick={() => setShowConflictDiff(true)}>
+              Show diff
+            </button>
             <button
               type="button"
               onClick={() => reportFailure(window.tack.resolveConflict(noteId, 'keep_local'))}
@@ -576,6 +586,17 @@ export function NoteApp() {
             </button>
           </div>
         </div>
+      )}
+
+      {payload?.conflict && showConflictDiff && (
+        <ConflictDiff
+          conflict={payload.conflict}
+          onClose={() => setShowConflictDiff(false)}
+          onResolve={(resolution) => {
+            setShowConflictDiff(false)
+            reportFailure(window.tack.resolveConflict(noteId, resolution))
+          }}
+        />
       )}
 
       <div

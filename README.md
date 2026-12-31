@@ -50,6 +50,7 @@ Then create notes from the tray icon, the notes list, or Jump List tasks.
 - **Rich text** — bold, italic, underline, strikethrough, bullets, checklists
 - **Colors** — pick a color per note
 - **Central list** — search and open any note quickly
+- **Per-screen notes** — hide or show notes on one monitor from All notes, the tray, or the taskbar Jump List
 - **System tray** — new note, all notes, settings, quit
 - **Trash** — recoverable deletes inside your notes folder
 - **Autosave** — writes Markdown as you type
@@ -95,7 +96,7 @@ Cloud folders do not guarantee conflict-free editing. Tack Notes:
 
 1. Detects when the file on disk differs from what you’re editing
 2. Merges safe changes automatically when it can
-3. Asks you to **Keep mine**, **Keep disk**, or **Keep both** when edits overlap
+3. Asks you to **Show diff**, **Keep mine**, **Keep disk**, or **Keep both** when edits overlap
 
 “Saved” means the file was written on this PC — not that the cloud finished uploading.
 

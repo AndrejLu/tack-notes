@@ -131,7 +131,10 @@ describe('StorageService', () => {
     )
 
     await storage.rescan()
-    expect(storage.getLive(note.id)?.conflict?.kind).toBe('body')
+    const conflict = storage.getLive(note.id)?.conflict
+    expect(conflict?.kind).toBe('body')
+    expect(conflict?.localBody).toBe('local\n')
+    expect(conflict?.diskBody).toBe('disk\n')
   })
 
   it('handles divergent files sharing one note ID', async () => {

@@ -49,6 +49,9 @@ const api: IpcApi = {
   openSettings: () => invoke(IPC_CHANNELS.invoke.openSettings),
   resizeSettingsWindow: (contentHeight: number) =>
     invoke(IPC_CHANNELS.invoke.resizeSettingsWindow, contentHeight),
+  listDisplays: () => invoke(IPC_CHANNELS.invoke.listDisplays),
+  hideNotesOnDisplay: (displayId) => invoke(IPC_CHANNELS.invoke.hideNotesOnDisplay, displayId),
+  showNotesOnDisplay: (displayId) => invoke(IPC_CHANNELS.invoke.showNotesOnDisplay, displayId),
   quitApp: () => invoke(IPC_CHANNELS.invoke.quitApp),
 
   onNotesChanged: (cb) => {

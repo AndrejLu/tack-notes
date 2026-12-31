@@ -8,6 +8,7 @@ import type {
   ThemePreference,
   WindowBounds
 } from './note-model'
+import type { DisplayInfo } from './displays'
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'conflict' | 'unsaved'
 
@@ -91,6 +92,9 @@ export interface IpcApi {
   hideCentral(): Promise<void>
   openSettings(): Promise<void>
   resizeSettingsWindow(contentHeight: number): Promise<void>
+  listDisplays(): Promise<DisplayInfo[]>
+  hideNotesOnDisplay(displayId: number): Promise<void>
+  showNotesOnDisplay(displayId: number): Promise<void>
   quitApp(): Promise<void>
 
   // Events from main
@@ -137,6 +141,9 @@ export const IPC_CHANNELS = {
     hideCentral: 'tack:hideCentral',
     openSettings: 'tack:openSettings',
     resizeSettingsWindow: 'tack:resizeSettingsWindow',
+    listDisplays: 'tack:listDisplays',
+    hideNotesOnDisplay: 'tack:hideNotesOnDisplay',
+    showNotesOnDisplay: 'tack:showNotesOnDisplay',
     quitApp: 'tack:quitApp'
   },
   events: {

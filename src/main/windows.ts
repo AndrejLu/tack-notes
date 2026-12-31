@@ -11,6 +11,12 @@ import { loadSession, saveSession, loadSettings } from './app-paths'
 import { storage } from './storage'
 import { getIconPath } from './app-icon'
 import { deriveTitle, type NoteWindowState, type SessionState, type WindowBounds } from '@shared/note-model'
+import {
+  boundsOnDisplay as boundsMatchDisplay,
+  describeDisplays,
+  type DisplayInfo,
+  type DisplayRect
+} from '@shared/displays'
 
 /** Taskbar / Alt+Tab label, Chrome-style: "Shopping list - Tack Notes". */
 export function formatNoteWindowTitle(noteTitle: string): string {
@@ -102,8 +108,18 @@ function boundsFromWindow(win: BrowserWindow): WindowBounds {
   return { x: b.x, y: b.y, width: b.width, height: b.height }
 }
 
+function currentDisplays(): DisplayRect[] {
+  const primaryId = screen.getPrimaryDisplay().id
+  return screen.getAllDisplays().map((display) => ({
+    id: display.id,
+    bounds: display.bounds,
+    label: display.label,
+    primary: display.id === primaryId
+  }))
+}
+
 function boundsOnDisplay(bounds: WindowBounds, displayId: number): boolean {
-  return screen.getDisplayMatching(bounds).id === displayId
+  return boundsMatchDisplay(bounds, displayId, currentDisplays())
 }
 
 /** Display under the cursor — used for tray show/hide on the screen you clicked. */
@@ -113,6 +129,10 @@ export function displayIdAtCursor(): number {
 
 export function hasMultipleDisplays(): boolean {
   return screen.getAllDisplays().length > 1
+}
+
+export function listDisplays(): DisplayInfo[] {
+  return describeDisplays(currentDisplays())
 }
 
 export class WindowManager {
@@ -560,16 +580,26 @@ export class WindowManager {
   }
 
   hideNotesOnDisplay(displayId: number): void {
-    this.hideNotesMatching((win) => boundsOnDisplay(boundsFromWindow(win), displayId))
+    this.hideNotesMatching((win, noteId) =>
+      boundsOnDisplay(this.boundsForDisplayMatch(noteId, win), displayId)
+    )
   }
 
-  private hideNotesMatching(match: (win: BrowserWindow) => boolean): void {
+  private hideNotesMatching(match: (win: BrowserWindow, noteId: string) => boolean): void {
     for (const [noteId, win] of this.notes) {
-      if (win.isDestroyed() || !match(win)) continue
+      if (win.isDestroyed() || !match(win, noteId)) continue
       this.captureNoteLayout(noteId, win)
       win.hide()
     }
     this.persistSession()
+  }
+
+  /** Prefer saved layout for minimized windows; live bounds can be off-screen. */
+  private boundsForDisplayMatch(noteId: string, win: BrowserWindow): WindowBounds {
+    if (win.isMinimized()) {
+      return this.noteLayouts.get(noteId)?.bounds ?? boundsFromWindow(win)
+    }
+    return boundsFromWindow(win)
   }
 
   showAllNotes(): void {
@@ -581,15 +611,12 @@ export class WindowManager {
   }
 
   private showNotesMatching(match: (bounds: WindowBounds) => boolean): void {
-    let shown = 0
-    for (const win of this.notes.values()) {
+    for (const [noteId, win] of this.notes) {
       if (win.isDestroyed()) continue
-      if (!match(boundsFromWindow(win))) continue
+      if (!match(this.boundsForDisplayMatch(noteId, win))) continue
       if (win.isMinimized()) win.restore()
       win.show()
-      shown++
     }
-    if (shown > 0) return
 
     const openIds = new Set(this.notes.keys())
     const session = loadSession()

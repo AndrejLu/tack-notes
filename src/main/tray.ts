@@ -1,15 +1,15 @@
 import { Menu, Tray, screen, type MenuItemConstructorOptions } from 'electron'
 import { loadTrayIcon } from './app-icon'
 import { loadSettings } from './app-paths'
-import { hasMultipleDisplays } from './windows'
+import { displayIdAtCursor, hasMultipleDisplays, listDisplays } from './windows'
 
 export type TrayHandlers = {
   newNote: () => void
   showAll: () => void
   hideAllNotes: () => void
   showAllNotes: () => void
-  hideNotesOnThisScreen: () => void
-  showNotesOnThisScreen: () => void
+  hideNotesOnDisplay: (displayId: number) => void
+  showNotesOnDisplay: (displayId: number) => void
   settings: () => void
   quit: () => void
 }
@@ -17,6 +17,8 @@ export type TrayHandlers = {
 let tray: Tray | null = null
 let handlers: TrayHandlers | null = null
 let watchingDisplays = false
+/** Display under the tray icon when the menu was opened. */
+let trayDisplayId: number | null = null
 
 export function createTray(next: TrayHandlers): Tray | null {
   handlers = next
@@ -45,9 +47,16 @@ export function applyTrayVisibility(): Tray | null {
   tray = new Tray(loadTrayIcon())
   tray.setToolTip('Tack Notes')
   rebuildTrayMenu(handlers)
-  tray.on('right-click', () => rebuildTrayMenu())
+  tray.on('right-click', () => {
+    trayDisplayId = displayIdAtCursor()
+    rebuildTrayMenu()
+  })
   tray.on('double-click', () => handlers?.showAll())
   return tray
+}
+
+function currentTrayDisplayId(): number {
+  return trayDisplayId ?? displayIdAtCursor()
 }
 
 function buildTrayTemplate(h: TrayHandlers): MenuItemConstructorOptions[] {
@@ -58,9 +67,24 @@ function buildTrayTemplate(h: TrayHandlers): MenuItemConstructorOptions[] {
   ]
 
   if (hasMultipleDisplays()) {
+    const displays = listDisplays()
     items.push(
-      { label: 'Hide notes on this screen', click: () => h.hideNotesOnThisScreen() },
-      { label: 'Show notes on this screen', click: () => h.showNotesOnThisScreen() },
+      { label: 'Hide notes on this screen', click: () => h.hideNotesOnDisplay(currentTrayDisplayId()) },
+      { label: 'Show notes on this screen', click: () => h.showNotesOnDisplay(currentTrayDisplayId()) },
+      {
+        label: 'Hide notes on screen',
+        submenu: displays.map((display) => ({
+          label: display.label,
+          click: () => h.hideNotesOnDisplay(display.id)
+        }))
+      },
+      {
+        label: 'Show notes on screen',
+        submenu: displays.map((display) => ({
+          label: display.label,
+          click: () => h.showNotesOnDisplay(display.id)
+        }))
+      },
       { type: 'separator' }
     )
   }

@@ -1,6 +1,6 @@
-import { app, nativeTheme } from 'electron'
+import { app, nativeTheme, screen } from 'electron'
 import { createTray, destroyTray } from './tray'
-import { displayIdAtCursor, windows } from './windows'
+import { displayIdAtCursor, hasMultipleDisplays, windows } from './windows'
 import { storage } from './storage'
 import { registerIpc, broadcastNotes } from './ipc'
 import { quitApp } from './lifecycle'
@@ -16,38 +16,67 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('app.tack.notes')
 }
 
+function jumpListTask(
+  args: string,
+  title: string,
+  description: string
+): Electron.Task {
+  return {
+    program: process.execPath,
+    arguments: args,
+    iconPath: process.execPath,
+    iconIndex: 0,
+    title,
+    description
+  }
+}
+
 function setupJumpList(): void {
   if (process.platform !== 'win32') return
   try {
-    app.setUserTasks([
-      {
-        program: process.execPath,
-        arguments: '--new-note',
-        iconPath: process.execPath,
-        iconIndex: 0,
-        title: 'New note',
-        description: 'Create a new sticky note'
-      },
-      {
-        program: process.execPath,
-        arguments: '--hide-all-notes',
-        iconPath: process.execPath,
-        iconIndex: 0,
-        title: 'Hide all notes',
-        description: 'Hide all open note windows'
-      },
-      {
-        program: process.execPath,
-        arguments: '--show-all-notes',
-        iconPath: process.execPath,
-        iconIndex: 0,
-        title: 'Show all notes',
-        description: 'Show all note windows'
-      }
-    ])
+    const tasks: Electron.Task[] = [
+      jumpListTask('--new-note', 'New note', 'Create a new sticky note')
+    ]
+    if (hasMultipleDisplays()) {
+      tasks.push(
+        jumpListTask(
+          '--hide-notes-on-this-screen',
+          'Hide notes on this screen',
+          'Hide sticky notes on the display where this taskbar is'
+        ),
+        jumpListTask(
+          '--show-notes-on-this-screen',
+          'Show notes on this screen',
+          'Show sticky notes on the display where this taskbar is'
+        )
+      )
+    }
+    tasks.push(
+      jumpListTask('--hide-all-notes', 'Hide all notes', 'Hide all open note windows'),
+      jumpListTask('--show-all-notes', 'Show all notes', 'Show all note windows')
+    )
+    app.setUserTasks(tasks)
   } catch {
     /* Jump lists unavailable */
   }
+}
+
+function watchJumpListDisplays(): void {
+  if (process.platform !== 'win32') return
+  const rebuild = () => setupJumpList()
+  screen.on('display-added', rebuild)
+  screen.on('display-removed', rebuild)
+  screen.on('display-metrics-changed', rebuild)
+}
+
+function hideNotesOnCursorDisplay(): void {
+  if (!ensureReadyForNotes()) return
+  windows.hideNotesOnDisplay(displayIdAtCursor())
+}
+
+function showNotesOnCursorDisplay(): void {
+  if (!ensureReadyForNotes()) return
+  windows.showNotesOnDisplay(displayIdAtCursor())
 }
 
 function ensureReadyForNotes(): boolean {
@@ -70,6 +99,14 @@ function createNewNoteFromShell(): void {
 }
 
 function handleCliArgs(argv: string[]): boolean {
+  if (argv.includes('--hide-notes-on-this-screen')) {
+    hideNotesOnCursorDisplay()
+    return true
+  }
+  if (argv.includes('--show-notes-on-this-screen')) {
+    showNotesOnCursorDisplay()
+    return true
+  }
   if (argv.includes('--hide-all-notes')) {
     if (ensureReadyForNotes()) windows.hideAllNotes()
     return true
@@ -88,6 +125,7 @@ function handleCliArgs(argv: string[]): boolean {
 async function bootstrap(): Promise<void> {
   registerIpc()
   setupJumpList()
+  watchJumpListDisplays()
 
   const settings = loadSettings()
   nativeTheme.themeSource = settings.theme === 'system' ? 'system' : settings.theme
@@ -110,13 +148,13 @@ async function bootstrap(): Promise<void> {
       if (!ensureReadyForNotes()) return
       windows.showAllNotes()
     },
-    hideNotesOnThisScreen: () => {
+    hideNotesOnDisplay: (displayId) => {
       if (!ensureReadyForNotes()) return
-      windows.hideNotesOnDisplay(displayIdAtCursor())
+      windows.hideNotesOnDisplay(displayId)
     },
-    showNotesOnThisScreen: () => {
+    showNotesOnDisplay: (displayId) => {
       if (!ensureReadyForNotes()) return
-      windows.showNotesOnDisplay(displayIdAtCursor())
+      windows.showNotesOnDisplay(displayId)
     },
     settings: () => {
       if (!ensureReadyForNotes()) return
@@ -162,7 +200,11 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  if (process.argv.includes('--hide-all-notes')) {
+  if (process.argv.includes('--hide-notes-on-this-screen')) {
+    hideNotesOnCursorDisplay()
+  } else if (process.argv.includes('--show-notes-on-this-screen')) {
+    showNotesOnCursorDisplay()
+  } else if (process.argv.includes('--hide-all-notes')) {
     windows.hideAllNotes()
   } else if (process.argv.includes('--show-all-notes')) {
     windows.showAllNotes()
