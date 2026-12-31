@@ -406,4 +406,9 @@ export function registerIpc(): void {
   })
 }
 
+export function refreshNoteWindow(noteId: string): void {
+  const payload = editorPayload(noteId)
+  if (payload) windows.sendToNote(noteId, IPC_CHANNELS.events.noteUpdated, payload)
+}
+
 export { editorPayload, broadcastNotes }

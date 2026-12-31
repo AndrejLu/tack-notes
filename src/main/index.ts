@@ -2,7 +2,7 @@ import { app, nativeTheme, screen } from 'electron'
 import { createTray, destroyTray } from './tray'
 import { displayIdAtCursor, hasMultipleDisplays, windows } from './windows'
 import { storage } from './storage'
-import { registerIpc, broadcastNotes } from './ipc'
+import { registerIpc, broadcastNotes, refreshNoteWindow } from './ipc'
 import { quitApp } from './lifecycle'
 import {
   loadSettings,
@@ -48,6 +48,19 @@ function setupJumpList(): void {
           '--show-notes-on-this-screen',
           'Show notes on this screen',
           'Show sticky notes on the display where this taskbar is'
+        ),
+        jumpListTask(
+          '--send-notes-on-this-screen-back',
+          'Send notes on this screen back',
+          'Send open sticky notes on this display behind other windows'
+        )
+      )
+    } else {
+      tasks.push(
+        jumpListTask(
+          '--send-notes-on-this-screen-back',
+          'Send notes back',
+          'Send open sticky notes behind other windows'
         )
       )
     }
@@ -79,6 +92,13 @@ function showNotesOnCursorDisplay(): void {
   windows.showNotesOnDisplay(displayIdAtCursor())
 }
 
+function sendNotesOnCursorDisplayBack(): void {
+  if (!ensureReadyForNotes()) return
+  void windows.sendNotesOnDisplayToBack(displayIdAtCursor()).then((unpinned) => {
+    for (const noteId of unpinned) refreshNoteWindow(noteId)
+  })
+}
+
 function ensureReadyForNotes(): boolean {
   if (!loadSettings().setupComplete) {
     windows.createSetup()
@@ -105,6 +125,10 @@ function handleCliArgs(argv: string[]): boolean {
   }
   if (argv.includes('--show-notes-on-this-screen')) {
     showNotesOnCursorDisplay()
+    return true
+  }
+  if (argv.includes('--send-notes-on-this-screen-back')) {
+    sendNotesOnCursorDisplayBack()
     return true
   }
   if (argv.includes('--hide-all-notes')) {
@@ -204,6 +228,8 @@ async function bootstrap(): Promise<void> {
     hideNotesOnCursorDisplay()
   } else if (process.argv.includes('--show-notes-on-this-screen')) {
     showNotesOnCursorDisplay()
+  } else if (process.argv.includes('--send-notes-on-this-screen-back')) {
+    sendNotesOnCursorDisplayBack()
   } else if (process.argv.includes('--hide-all-notes')) {
     windows.hideAllNotes()
   } else if (process.argv.includes('--show-all-notes')) {

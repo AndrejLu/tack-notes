@@ -10,6 +10,7 @@ import { isAppPageUrl } from './security'
 import { loadSession, saveSession, loadSettings } from './app-paths'
 import { storage } from './storage'
 import { getIconPath } from './app-icon'
+import { nativeWindowHandle, sendNativeWindowsToBack } from './z-order'
 import { deriveTitle, type NoteWindowState, type SessionState, type WindowBounds } from '@shared/note-model'
 import {
   boundsOnDisplay as boundsMatchDisplay,
@@ -610,6 +611,38 @@ export class WindowManager {
 
   showNotesOnDisplay(displayId: number): void {
     this.showNotesMatching((bounds) => boundsOnDisplay(bounds, displayId))
+  }
+
+  /**
+   * Send visible notes on one display behind other windows.
+   * Always-on-top notes are unpinned first so they can sit in the normal stack.
+   * Returns note ids whose Always on top flag was cleared.
+   */
+  async sendNotesOnDisplayToBack(displayId: number): Promise<string[]> {
+    const unpinned: string[] = []
+    const hwnds: bigint[] = []
+
+    for (const [noteId, win] of this.notes) {
+      if (win.isDestroyed() || win.isMinimized() || !win.isVisible()) continue
+      if (!boundsOnDisplay(this.boundsForDisplayMatch(noteId, win), displayId)) continue
+
+      if (win.isAlwaysOnTop()) {
+        win.setAlwaysOnTop(false)
+        const layout = this.captureNoteLayout(noteId, win)
+        this.rememberLayout({ ...layout, alwaysOnTop: false, isMinimized: false })
+        unpinned.push(noteId)
+      }
+
+      hwnds.push(nativeWindowHandle(win))
+    }
+
+    this.persistSession()
+    try {
+      await sendNativeWindowsToBack(hwnds)
+    } catch (err) {
+      console.error('Could not send notes behind other windows', err)
+    }
+    return unpinned
   }
 
   private showNotesMatching(match: (bounds: WindowBounds) => boolean): void {
