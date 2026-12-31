@@ -221,7 +221,8 @@ export class WindowManager {
     const prev = this.noteLayouts.get(noteId)
     const state: NoteWindowState = {
       noteId,
-      bounds: boundsFromWindow(win),
+      // Minimized Windows bounds can be off-screen; keep the last restored layout.
+      bounds: win.isMinimized() && prev?.bounds ? prev.bounds : boundsFromWindow(win),
       alwaysOnTop: prev?.alwaysOnTop ?? win.isAlwaysOnTop(),
       isMinimized: win.isMinimized()
     }
@@ -589,7 +590,8 @@ export class WindowManager {
     for (const [noteId, win] of this.notes) {
       if (win.isDestroyed() || !match(win, noteId)) continue
       this.captureNoteLayout(noteId, win)
-      win.hide()
+      // Minimize instead of hide so the taskbar button and Jump List stay on that screen.
+      if (!win.isMinimized()) win.minimize()
     }
     this.persistSession()
   }

@@ -50,7 +50,7 @@ Then create notes from the tray icon, the notes list, or Jump List tasks.
 - **Rich text** — bold, italic, underline, strikethrough, bullets, checklists
 - **Colors** — pick a color per note
 - **Central list** — search and open any note quickly
-- **Per-screen notes** — hide or show notes on one monitor from All notes, the tray, or the taskbar Jump List
+- **Per-screen notes** — hide or show notes on one monitor from All notes, the tray, or the taskbar Jump List. Hiding notes keeps the taskbar icon on that screen, the same as minimizing a window.
 - **System tray** — new note, all notes, settings, quit
 - **Trash** — recoverable deletes inside your notes folder
 - **Autosave** — writes Markdown as you type
